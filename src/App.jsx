@@ -167,7 +167,6 @@ export default function App() {
   const [batches, setBatches] = useState([]);
   const [batchItems, setBatchItems] = useState([]);
 
-  // Session state: null means show Login screen first
   const [sessionUserId, setSessionUserId] = useState(() => {
     return localStorage.getItem(SESSION_USER_STORAGE_KEY) || '';
   });
@@ -822,7 +821,26 @@ export default function App() {
     cursor: 'pointer',
   };
 
-  // LOGIN SCREEN FIRST (WITH FREE TRIAL BUTTON FOR KHUN SIAN)
+  const stickyHeaderStyle = {
+    position: 'sticky',
+    left: 0,
+    zIndex: 3,
+    backgroundColor: theme.tableHeadBg,
+    borderRight: `1px solid ${theme.border}`,
+    minWidth: '130px',
+    maxWidth: '175px',
+  };
+
+  const stickyCellStyle = {
+    position: 'sticky',
+    left: 0,
+    zIndex: 2,
+    backgroundColor: theme.cardBg,
+    borderRight: `1px solid ${theme.border}`,
+    minWidth: '130px',
+    maxWidth: '175px',
+  };
+
   if (!loading && !isAuthenticated) {
     return (
       <div
@@ -947,7 +965,6 @@ export default function App() {
       }}
     >
       <div style={{ maxWidth: '1140px', margin: '0 auto' }}>
-        {/* Header & Theme Switcher */}
         <div
           style={{
             ...cardStyle,
@@ -995,7 +1012,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Active Role & Shop Selector */}
         {currentUser && (
           <div
             style={{
@@ -1073,7 +1089,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Navigation Tabs */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
           {[
             { id: 'workspace', label: '1. นับสต็อก & ปิดยอดร้าน' },
@@ -1104,7 +1119,6 @@ export default function App() {
 
         {loading && <div style={cardStyle}>กำลังโหลดข้อมูลจาก Supabase...</div>}
 
-        {/* TAB 1: WORKSPACE */}
         {!loading && activeTab === 'workspace' && activeLocation && (
           <>
             <div style={cardStyle}>
@@ -1204,7 +1218,11 @@ export default function App() {
               </div>
 
               <div style={{ overflowX: 'auto' }}>
-                <table width="100%" cellPadding="8" style={{ borderCollapse: 'collapse', fontSize: '13px' }}>
+                <table
+                  width="100%"
+                  cellPadding="8"
+                  style={{ borderCollapse: 'collapse', fontSize: '13px', minWidth: '780px' }}
+                >
                   <thead>
                     <tr
                       style={{
@@ -1214,7 +1232,7 @@ export default function App() {
                         color: theme.secondaryTitle,
                       }}
                     >
-                      <th>สินค้า</th>
+                      <th style={stickyHeaderStyle}>สินค้า</th>
                       <th style={{ textAlign: 'right' }}>ราคาขาย</th>
                       <th style={{ textAlign: 'right' }}>ยกมา/เติม</th>
                       <th style={{ textAlign: 'right' }}>เหลือล่าสุด</th>
@@ -1229,12 +1247,12 @@ export default function App() {
                   <tbody>
                     {workspaceRows.map((row) => (
                       <tr key={row.product.id} style={{ borderBottom: `1px solid ${theme.border}` }}>
-                        <td>
+                        <td style={stickyCellStyle}>
                           <strong>{row.product.name}</strong>
                           {row.product.sku && (
-                            <span style={{ color: theme.muted, fontSize: '11px', marginLeft: '6px' }}>
+                            <div style={{ color: theme.muted, fontSize: '11px' }}>
                               ({row.product.sku})
-                            </span>
+                            </div>
                           )}
                         </td>
                         <td style={{ textAlign: 'right' }}>{fmtMoney(row.unitPrice)}</td>
@@ -1409,7 +1427,6 @@ export default function App() {
           </>
         )}
 
-        {/* TAB 2: HISTORY */}
         {!loading && activeTab === 'history' && (
           <div style={cardStyle}>
             <div
@@ -1554,7 +1571,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 3: LOCATIONS */}
         {!loading && activeTab === 'locations' && isAnimalOwner && (
           <div style={cardStyle}>
             <h2 style={{ marginTop: 0, fontSize: '18px', color: theme.primaryTitle }}>
@@ -1633,7 +1649,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: PRODUCTS */}
         {!loading && activeTab === 'products' && isAnimalOwner && (
           <div style={cardStyle}>
             <h2 style={{ marginTop: 0, fontSize: '18px', color: theme.primaryTitle }}>
@@ -1708,7 +1723,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: USERS & ROLES */}
         {!loading && activeTab === 'users' && isAnimalOwner && (
           <div style={cardStyle}>
             <h2 style={{ marginTop: 0, fontSize: '18px', color: theme.primaryTitle }}>
