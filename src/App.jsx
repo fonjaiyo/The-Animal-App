@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { supabase } from './lib/supabaseClient';
 
 const THEME_STORAGE_KEY = 'the_animal_theme_v01';
+const SESSION_USER_STORAGE_KEY = 'the_animal_session_user_v01';
 
 const THEMES = {
   retro_green: {
@@ -166,10 +167,15 @@ export default function App() {
   const [batches, setBatches] = useState([]);
   const [batchItems, setBatchItems] = useState([]);
 
-  const [selectedUserId, setSelectedUserId] = useState('');
+  // Session state: null means show Login screen first
+  const [sessionUserId, setSessionUserId] = useState(() => {
+    return localStorage.getItem(SESSION_USER_STORAGE_KEY) || '';
+  });
+  const [isFreeTrialMode, setIsFreeTrialMode] = useState(false);
+
   const [loginUsername, setLoginUsername] = useState('');
   const [loginCode, setLoginCode] = useState('');
-  const [showLoginBox, setShowLoginBox] = useState(false);
+  const [loginError, setLoginError] = useState('');
 
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [remainingInputs, setRemainingInputs] = useState({});
@@ -198,6 +204,14 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(THEME_STORAGE_KEY, themeId);
   }, [themeId]);
+
+  useEffect(() => {
+    if (sessionUserId) {
+      localStorage.setItem(SESSION_USER_STORAGE_KEY, sessionUserId);
+    } else {
+      localStorage.removeItem(SESSION_USER_STORAGE_KEY);
+    }
+  }, [sessionUserId]);
 
   function notify(msg) {
     setStatusMsg(msg);
@@ -246,12 +260,6 @@ export default function App() {
     setBatches(batchRes.data || []);
     setBatchItems(itemRes.data || []);
 
-    setSelectedUserId((prev) => {
-      if (prev && loadedUsers.some((u) => u.id === prev)) return prev;
-      const owner = loadedUsers.find((u) => u.role === 'owner');
-      return owner ? owner.id : loadedUsers[0]?.id || '';
-    });
-
     setSelectedLocationId((prev) => {
       if (prev && loadedLocs.some((l) => l.id === prev)) return prev;
       const art01 = loadedLocs.find((l) => l.code === 'ART-01');
@@ -265,14 +273,19 @@ export default function App() {
     loadAllData();
   }, []);
 
-  const currentUser = useMemo(
-    () => users.find((u) => u.id === selectedUserId) || null,
-    [users, selectedUserId]
-  );
+  const currentUser = useMemo(() => {
+    if (sessionUserId) {
+      return users.find((u) => u.id === sessionUserId) || null;
+    }
+    if (isFreeTrialMode) {
+      return users.find((u) => u.role === 'owner') || users[0] || null;
+    }
+    return null;
+  }, [users, sessionUserId, isFreeTrialMode]);
 
+  const isAuthenticated = Boolean(currentUser);
   const isAnimalOwner = currentUser?.role === 'owner';
 
-  // If user is consignment shop staff with an assigned location, lock view to their shop
   const effectiveLocationId = useMemo(() => {
     if (!isAnimalOwner && currentUser?.assigned_location_id) {
       return currentUser.assigned_location_id;
@@ -301,15 +314,6 @@ export default function App() {
     return map;
   }, [products]);
 
-  const userMap = useMemo(() => {
-    const map = {};
-    users.forEach((u) => {
-      map[u.id] = u;
-    });
-    return map;
-  }, [users]);
-
-  // Sync remaining inputs & restock inputs whenever activeLocationId or stocks change
   useEffect(() => {
     if (!effectiveLocationId) return;
     const nextRem = {};
@@ -327,7 +331,6 @@ export default function App() {
     setRestockInputs(nextRest);
   }, [effectiveLocationId, products, stocks]);
 
-  // Latest settlement batch date for current location to compute restocks since last settlement
   const latestBatchForLocation = useMemo(() => {
     if (!effectiveLocationId) return null;
     const list = batches.filter((b) => b.location_id === effectiveLocationId);
@@ -335,7 +338,6 @@ export default function App() {
     return [...list].sort((a, b) => String(b.settled_date).localeCompare(String(a.settled_date)))[0];
   }, [batches, effectiveLocationId]);
 
-  // Build workspace rows for each product at effectiveLocationId
   const workspaceRows = useMemo(() => {
     if (!effectiveLocationId) return [];
     const rate = Number(activeLocation?.commission_rate ?? 35);
@@ -346,7 +348,6 @@ export default function App() {
       );
       const savedRemaining = stockRow ? Number(stockRow.remaining_qty) || 0 : 0;
 
-      // Previous settled remaining qty if available, else current saved stock as baseline
       const prevItem = latestBatchForLocation
         ? batchItems.find(
             (it) => it.batch_id === latestBatchForLocation.id && it.product_id === p.id
@@ -363,15 +364,13 @@ export default function App() {
         })
         .reduce((sum, r) => sum + (Number(r.restocked_qty) || 0), 0);
 
-      const availableQty = prevItem ? openingQty + restockedSinceSettle : savedRemaining;
-
       const enteredRemainingRaw = remainingInputs[p.id];
       const countedRemaining =
         enteredRemainingRaw !== undefined && enteredRemainingRaw !== ''
           ? Math.max(0, Math.floor(Number(enteredRemainingRaw) || 0))
           : savedRemaining;
 
-      // Sold qty derived from available vs counted remaining (cannot be negative)
+      const availableQty = prevItem ? openingQty + restockedSinceSettle : savedRemaining;
       const soldQty = Math.max(0, availableQty - countedRemaining);
       const unitPrice = Number(p.unit_price) || 0;
       const grossSales = soldQty * unitPrice;
@@ -384,7 +383,6 @@ export default function App() {
         savedRemaining,
         openingQty,
         restockedSinceSettle,
-        availableQty,
         countedRemaining,
         soldQty,
         unitPrice,
@@ -414,31 +412,59 @@ export default function App() {
     return { rate, grossSales, shopShare, animalShare, damageLoss, netTransfer };
   }, [workspaceRows, activeLocation, damageLossAmount]);
 
-  function handleQuickLogin(e) {
+  function handleLoginSubmit(e) {
     e.preventDefault();
-    const u = loginUsername.trim().toLowerCase();
-    const matched = users.find(
-      (item) =>
-        item.is_active !== false &&
-        item.username &&
-        item.username.toLowerCase() === u &&
-        (!item.access_code || item.access_code === loginCode.trim())
-    );
-    if (!matched) {
-      setErrorMsg('ไม่พบชื่อผู้ใช้หรือรหัสผ่านที่ตรงกัน');
+    setLoginError('');
+    const uname = loginUsername.trim().toLowerCase();
+    const pass = loginCode.trim();
+
+    if (!uname) {
+      setLoginError('กรุณากรอก username');
       return;
     }
-    setSelectedUserId(matched.id);
-    if (!isAnimalOwner && matched.assigned_location_id) {
-      setSelectedLocationId(matched.assigned_location_id);
+
+    const found = users.find(
+      (u) =>
+        u.is_active !== false &&
+        u.username &&
+        u.username.toLowerCase() === uname &&
+        (!u.access_code || u.access_code === pass)
+    );
+
+    if (!found) {
+      setLoginError('ไม่พบ username หรือรหัสผ่านไม่ถูกต้อง');
+      return;
     }
-    setShowLoginBox(false);
+
+    setSessionUserId(found.id);
+    setIsFreeTrialMode(false);
     setLoginUsername('');
     setLoginCode('');
-    notify(`เข้าสู่ระบบในนาม ${matched.full_name}`);
+    if (found.role !== 'owner' && found.assigned_location_id) {
+      setSelectedLocationId(found.assigned_location_id);
+      setActiveTab('workspace');
+    }
+    notify(`ยินดีต้อนรับ ${found.full_name}`);
   }
 
-  // Shop / user updates remaining stock (between periods or at closing)
+  function handleEnterFreeTrialAsKhunSian() {
+    const khunSian = users.find((u) => u.role === 'owner') || users[0];
+    setLoginError('');
+    setIsFreeTrialMode(true);
+    if (khunSian) {
+      setSessionUserId(khunSian.id);
+      notify(`เปิดโหมดทดลองใช้งาน Free (${khunSian.full_name})`);
+    } else {
+      notify('เปิดโหมดทดลองใช้งาน Free');
+    }
+  }
+
+  function handleLogout() {
+    setSessionUserId('');
+    setIsFreeTrialMode(false);
+    setActiveTab('workspace');
+  }
+
   async function handleSaveRemainingStock(productId) {
     if (!effectiveLocationId) return;
     setSaving(true);
@@ -488,7 +514,6 @@ export default function App() {
     await loadAllData();
   }
 
-  // The Animal owner restocks items into selected location
   async function handleRestockProduct(productId) {
     if (!isAnimalOwner) {
       setErrorMsg('เฉพาะฝั่ง The Animal (owner) เท่านั้นที่บันทึกการเติมสินค้าได้');
@@ -548,7 +573,6 @@ export default function App() {
     await loadAllData();
   }
 
-  // Submit settlement batch with single total damage_loss_amount at the end
   async function handleSubmitSettlementBatch(e) {
     e.preventDefault();
     if (!effectiveLocationId) {
@@ -609,7 +633,6 @@ export default function App() {
       }
     }
 
-    // Sync location_stocks to counted remaining qty
     const stockSyncPayload = workspaceRows.map((r) => ({
       location_id: effectiveLocationId,
       product_id: r.product.id,
@@ -661,7 +684,6 @@ export default function App() {
     await loadAllData();
   }
 
-  // Master data CRUD (Owner)
   async function handleCreateLocation(e) {
     e.preventDefault();
     if (!isAnimalOwner) return;
@@ -741,11 +763,12 @@ export default function App() {
   }
 
   const filteredBatches = useMemo(() => {
-    const base = !isAnimalOwner && currentUser?.assigned_location_id
-      ? batches.filter((b) => b.location_id === currentUser.assigned_location_id)
-      : historyLocationFilter === 'all'
-        ? batches
-        : batches.filter((b) => b.location_id === historyLocationFilter);
+    const base =
+      !isAnimalOwner && currentUser?.assigned_location_id
+        ? batches.filter((b) => b.location_id === currentUser.assigned_location_id)
+        : historyLocationFilter === 'all'
+          ? batches
+          : batches.filter((b) => b.location_id === historyLocationFilter);
 
     return [...base].sort((a, b) => String(b.settled_date).localeCompare(String(a.settled_date)));
   }, [batches, isAnimalOwner, currentUser, historyLocationFilter]);
@@ -798,6 +821,120 @@ export default function App() {
     fontSize: '12px',
     cursor: 'pointer',
   };
+
+  // LOGIN SCREEN FIRST (WITH FREE TRIAL BUTTON FOR KHUN SIAN)
+  if (!loading && !isAuthenticated) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          backgroundColor: theme.pageBg,
+          color: theme.text,
+          fontFamily: theme.fontFamily,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '20px 14px',
+        }}
+      >
+        <div
+          style={{
+            ...cardStyle,
+            width: '100%',
+            maxWidth: '440px',
+            backgroundColor: theme.cardBg,
+            border: `1.5px solid ${theme.accentBorder}`,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+            <span style={{ fontSize: '11px', color: theme.muted }}>THE ANIMAL • V0.1 LOGIN</span>
+            <select
+              value={themeId}
+              onChange={(e) => setThemeId(e.target.value)}
+              style={{ ...inputStyle, padding: '4px 8px', fontSize: '12px' }}
+            >
+              {Object.values(THEMES).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <h1 style={{ margin: '4px 0 6px', fontSize: '21px', color: theme.primaryTitle }}>
+            {themeId === 'retro_green' ? '> SYSTEM LOGIN' : 'เข้าสู่ระบบ The Animal'}
+          </h1>
+          <p style={{ margin: '0 0 14px', fontSize: '12px', color: theme.muted }}>
+            เข้าสู่ระบบด้วยบัญชีร้านรับฝากหรือผู้ดูแล หรือกดเปิดโหมดทดลอง Free สำหรับพี่เษียร
+          </p>
+
+          {loginError && (
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: '4px',
+                backgroundColor: theme.dangerBg,
+                border: `1px solid ${theme.dangerBorder}`,
+                color: theme.dangerText,
+                fontSize: '12px',
+                marginBottom: '12px',
+              }}
+            >
+              {loginError}
+            </div>
+          )}
+
+          <form onSubmit={handleLoginSubmit} style={{ display: 'grid', gap: '10px' }}>
+            <label style={{ fontSize: '12px', color: theme.secondaryTitle }}>
+              Username
+              <input
+                placeholder="เช่น Tung หรือ Admin"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                style={{ ...inputStyle, width: '100%', marginTop: '4px', boxSizing: 'border-box' }}
+              />
+            </label>
+
+            <label style={{ fontSize: '12px', color: theme.secondaryTitle }}>
+              รหัสผ่าน / Access Code
+              <input
+                type="password"
+                placeholder="กรอกรหัสผ่าน"
+                value={loginCode}
+                onChange={(e) => setLoginCode(e.target.value)}
+                style={{ ...inputStyle, width: '100%', marginTop: '4px', boxSizing: 'border-box' }}
+              />
+            </label>
+
+            <button type="submit" style={{ ...btnPrimary, width: '100%', padding: '10px' }}>
+              เข้าสู่ระบบ
+            </button>
+          </form>
+
+          <div
+            style={{
+              marginTop: '14px',
+              paddingTop: '12px',
+              borderTop: `1px dashed ${theme.border}`,
+              display: 'grid',
+              gap: '8px',
+            }}
+          >
+            <div style={{ fontSize: '11px', color: theme.muted }}>
+              ช่วงทดลองใช้งาน: เปิด Free ให้ทดลองกับพี่เษียรได้ทันที
+            </div>
+            <button
+              type="button"
+              onClick={handleEnterFreeTrialAsKhunSian}
+              style={{ ...btnSecondary, width: '100%', padding: '9px' }}
+            >
+              ทดลองใช้งาน Free (มุมมองพี่เษียร)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -852,103 +989,59 @@ export default function App() {
               ))}
             </select>
 
-            <button
-              type="button"
-              onClick={() => setShowLoginBox((v) => !v)}
-              style={btnSecondary}
-            >
-              {showLoginBox ? 'ซ่อนฟอร์ม Login' : 'Login User/Pass'}
+            <button type="button" onClick={handleLogout} style={btnSecondary}>
+              ออกจากระบบ / สลับผู้ใช้
             </button>
           </div>
         </div>
 
-        {/* Optional Username / Code Login Box */}
-        {showLoginBox && (
-          <form
-            onSubmit={handleQuickLogin}
+        {/* Active Role & Shop Selector */}
+        {currentUser && (
+          <div
             style={{
               ...cardStyle,
               display: 'flex',
               flexWrap: 'wrap',
-              gap: '8px',
+              justifyContent: 'space-between',
               alignItems: 'center',
+              gap: '10px',
+              fontSize: '13px',
             }}
           >
-            <span style={{ fontSize: '13px', fontWeight: 700, color: theme.secondaryTitle }}>
-              เข้าสู่ระบบด้วย Username / รหัส:
-            </span>
-            <input
-              placeholder="username"
-              value={loginUsername}
-              onChange={(e) => setLoginUsername(e.target.value)}
-              style={inputStyle}
-            />
-            <input
-              type="password"
-              placeholder="รหัสผ่าน / access code"
-              value={loginCode}
-              onChange={(e) => setLoginCode(e.target.value)}
-              style={inputStyle}
-            />
-            <button type="submit" style={btnPrimary}>
-              ยืนยันเข้าสู่ระบบ
-            </button>
-          </form>
-        )}
-
-        {/* Active Role & User Switcher */}
-        <div
-          style={{
-            ...cardStyle,
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '10px',
-            fontSize: '13px',
-          }}
-        >
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
-            <span style={{ color: theme.muted }}>ผู้ใช้งาน / Role:</span>
-            <select
-              value={selectedUserId}
-              onChange={(e) => setSelectedUserId(e.target.value)}
-              style={inputStyle}
-            >
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name} — {u.role === 'owner' ? 'The Animal (Owner)' : 'ร้านรับฝาก (Shop)'}
-                </option>
-              ))}
-            </select>
-            {currentUser && (
-              <span style={{ color: theme.secondaryTitle, fontWeight: 700 }}>
-                [{isAnimalOwner ? 'สิทธิ์: The Animal ดูได้ทุกร้าน & เติมของ' : 'สิทธิ์: ร้านรับฝาก เห็นเฉพาะร้านตนเอง'}]
+            <div>
+              ผู้ใช้งาน: <strong style={{ color: theme.primaryTitle }}>{currentUser.full_name}</strong>{' '}
+              <span style={{ color: theme.secondaryTitle }}>
+                [{isAnimalOwner ? 'The Animal ดูได้ทุกร้าน & เติมของ' : 'ร้านรับฝาก เห็นเฉพาะร้านตนเอง'}]
               </span>
-            )}
-          </div>
+              {isFreeTrialMode && (
+                <span style={{ marginLeft: '8px', fontSize: '11px', color: theme.muted }}>
+                  (โหมดทดลอง Free)
+                </span>
+              )}
+            </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
-            <span style={{ color: theme.muted }}>ร้านที่กำลังเปิดดู:</span>
-            {isAnimalOwner ? (
-              <select
-                value={effectiveLocationId}
-                onChange={(e) => setSelectedLocationId(e.target.value)}
-                style={inputStyle}
-              >
-                {locations.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {loc.name} ({loc.location_type === 'consignment' ? 'ฝากขาย' : 'หน้าร้าน'})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <strong style={{ color: theme.primaryTitle }}>
-                {activeLocation?.name || 'ยังไม่ได้ผูกกับร้านรับฝาก'}
-              </strong>
-            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+              <span style={{ color: theme.muted }}>ร้านที่กำลังเปิดดู:</span>
+              {isAnimalOwner ? (
+                <select
+                  value={effectiveLocationId}
+                  onChange={(e) => setSelectedLocationId(e.target.value)}
+                  style={inputStyle}
+                >
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name} ({loc.location_type === 'consignment' ? 'ฝากขาย' : 'หน้าร้าน'})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <strong style={{ color: theme.primaryTitle }}>
+                  {activeLocation?.name || 'ยังไม่ได้ผูกกับร้านรับฝาก'}
+                </strong>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {statusMsg && (
           <div
@@ -1011,10 +1104,9 @@ export default function App() {
 
         {loading && <div style={cardStyle}>กำลังโหลดข้อมูลจาก Supabase...</div>}
 
-        {/* TAB 1: WORKSPACE (SHOP STOCK COUNT / RESTOCK / SETTLEMENT) */}
+        {/* TAB 1: WORKSPACE */}
         {!loading && activeTab === 'workspace' && activeLocation && (
           <>
-            {/* Top Shop Details */}
             <div style={cardStyle}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px' }}>
                 <div>
@@ -1087,7 +1179,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Middle Product Table */}
             <div style={cardStyle}>
               <div
                 style={{
@@ -1223,7 +1314,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Bottom Summary + Single Damage Loss Input + Settlement Submit */}
             <form onSubmit={handleSubmitSettlementBatch} style={cardStyle}>
               <h3 style={{ marginTop: 0, marginBottom: '12px', fontSize: '16px', color: theme.primaryTitle }}>
                 สรุปยอดเงินที่ขาย / ส่วนแบ่งร้าน / ส่วนแบ่ง The Animal & ปิดยอดงวด
@@ -1319,7 +1409,7 @@ export default function App() {
           </>
         )}
 
-        {/* TAB 2: SETTLEMENT & TRANSFER HISTORY (VISIBLE TO BOTH SIDES) */}
+        {/* TAB 2: HISTORY */}
         {!loading && activeTab === 'history' && (
           <div style={cardStyle}>
             <div
@@ -1464,7 +1554,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 3: LOCATIONS (OWNER) */}
+        {/* TAB 3: LOCATIONS */}
         {!loading && activeTab === 'locations' && isAnimalOwner && (
           <div style={cardStyle}>
             <h2 style={{ marginTop: 0, fontSize: '18px', color: theme.primaryTitle }}>
@@ -1543,7 +1633,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: PRODUCTS (OWNER) */}
+        {/* TAB 4: PRODUCTS */}
         {!loading && activeTab === 'products' && isAnimalOwner && (
           <div style={cardStyle}>
             <h2 style={{ marginTop: 0, fontSize: '18px', color: theme.primaryTitle }}>
@@ -1618,7 +1708,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: USERS & ROLES (OWNER) */}
+        {/* TAB 5: USERS & ROLES */}
         {!loading && activeTab === 'users' && isAnimalOwner && (
           <div style={cardStyle}>
             <h2 style={{ marginTop: 0, fontSize: '18px', color: theme.primaryTitle }}>
